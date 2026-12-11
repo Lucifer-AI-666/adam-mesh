@@ -1,6 +1,6 @@
 /**
  * Gemini API integration for ADAM chat.
- * Uses Google's Generative Language API (v1beta) with gemini-2.0-flash model.
+ * Uses Google's Generative Language API (v1beta) with the configured GEMINI_MODEL.
  * La voce non usa più Gemini: vedi generateSpeech (xAI TTS).
  */
 import { spawn } from "node:child_process";
@@ -9,6 +9,11 @@ import { speechPieces } from "../shared/speechText";
 import { piperAvailable, speakPiperPcm } from "./piperVoice";
 
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+
+function geminiEndpoint(stream: boolean): string {
+  const operation = stream ? "streamGenerateContent?alt=sse" : "generateContent";
+  return `${GEMINI_BASE_URL}/models/${encodeURIComponent(ENV.geminiModel)}:${operation}`;
+}
 
 interface GeminiMessage {
   role: "user" | "model";
@@ -54,8 +59,7 @@ export async function callGemini(opts: {
     geminiMessages.unshift({ role: "user", parts: [{ text: "Ciao" }] });
   }
 
-  const model = "gemini-2.0-flash";
-  const url = `${GEMINI_BASE_URL}/models/${model}:generateContent?key=${apiKey}`;
+  const url = geminiEndpoint(false);
 
   const body: any = {
     contents: geminiMessages,
@@ -75,23 +79,20 @@ export async function callGemini(opts: {
 
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    signal: AbortSignal.timeout(25000),
     body: JSON.stringify(body),
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error("[Gemini] API error:", response.status, errorText);
     throw new Error(`Gemini API error: ${response.status}`);
   }
 
   const data: GeminiResponse = await response.json();
 
-  if (!data.candidates || data.candidates.length === 0) {
-    throw new Error("Gemini returned no candidates");
-  }
-
-  return data.candidates[0].content.parts.map(p => p.text).join("");
+  const answer = (data.candidates?.[0]?.content?.parts ?? []).map(part => part.text).join("");
+  if (!answer.trim()) throw new Error("Gemini returned no text");
+  return answer;
 }
 
 /**
@@ -120,10 +121,11 @@ export async function* streamGeminiText(opts: {
     geminiMessages.unshift({ role: "user", parts: [{ text: "Ciao" }] });
   }
 
-  const url = `${GEMINI_BASE_URL}/models/gemini-2.0-flash:streamGenerateContent?alt=sse&key=${apiKey}`;
+  const url = geminiEndpoint(true);
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    signal: AbortSignal.timeout(25000),
     body: JSON.stringify({
       contents: geminiMessages,
       systemInstruction: { parts: [{ text: opts.systemPrompt }] },
@@ -136,21 +138,15 @@ export async function* streamGeminiText(opts: {
   });
 
   if (!response.ok || !response.body) {
-    const errorText = await response.text();
-    console.error("[Gemini] stream error:", response.status, errorText.slice(0, 200));
     throw new Error(`Gemini API error: ${response.status}`);
   }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let pending = "";
+  let emittedText = false;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    pending += decoder.decode(value, { stream: true });
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
+  function* parseLines(lines: string[]): Generator<string> {
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed.startsWith("data:")) continue;
@@ -164,10 +160,28 @@ export async function* streamGeminiText(opts: {
       }
       const parts = data.candidates?.[0]?.content?.parts ?? [];
       for (const part of parts) {
-        if (part.text) yield part.text;
+        if (!part.text || (!emittedText && !part.text.trim())) continue;
+        emittedText = true;
+        yield part.text;
       }
     }
   }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      yield* parseLines(lines);
+    }
+    yield* parseLines((pending + decoder.decode()).split("\n"));
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  if (!emittedText) throw new Error("Gemini returned an empty stream");
 }
 
 type ChatTurn = { role: "user" | "assistant" | "system"; content: string };
