@@ -9,8 +9,8 @@ const CRAWL_URLS = [
   "https://www.comune.acquiterme.al.it",
   "https://www.comune.acquiterme.al.it/servizi",
   "https://www.comune.acquiterme.al.it/amministrazione",
-  "https://www.comune.acquiterme.al.it/novita",
-  "https://www.comune.acquiterme.al.it/vivere-il-comune",
+  "https://comune.acquiterme.al.it/Notizie",
+  "https://www.comune.acquiterme.al.it/eventi",
 ];
 
 async function fetchPageContent(url: string): Promise<string | null> {
