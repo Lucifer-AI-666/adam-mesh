@@ -79,9 +79,14 @@ Se non ci sono informazioni utili, restituisci un array vuoto [].`
     });
 
     const parsed = JSON.parse(response.choices[0].message.content as string);
-    return parsed.entries || [];
-  } catch {
-    return [];
+    return { entries: parsed.entries || [], extractionError: null as string | null };
+  } catch (err: any) {
+    // Do not swallow extraction failures: surface the reason in the crawl log
+    // and in the owner notification instead of silently reporting 0 entries.
+    return {
+      entries: [],
+      extractionError: err?.message || String(err) || "Unknown extraction error",
+    };
   }
 }
 
@@ -105,8 +110,21 @@ export async function crawlHandler(req: Request, res: Response) {
           continue;
         }
 
-        const entries = await extractKnowledgeFromContent(content, url);
+        const { entries, extractionError } =
+          await extractKnowledgeFromContent(content, url);
+        if (extractionError) {
+          await addCrawlLog({
+            url,
+            status: "error",
+            errorMessage: `Extraction failed: ${extractionError}`.slice(0, 1000),
+            scheduleCronTaskUid: user.taskUid,
+          });
+          totalErrors++;
+          continue;
+        }
         let added = 0;
+        let insertErrors = 0;
+        let firstInsertError: string | null = null;
 
         for (const entry of entries) {
           try {
@@ -118,17 +136,25 @@ export async function crawlHandler(req: Request, res: Response) {
               verified: true,
             });
             added++;
-          } catch {
-            // Skip duplicates or errors
+          } catch (err: any) {
+            insertErrors++;
+            if (!firstInsertError) {
+              firstInsertError = err?.message || String(err);
+            }
           }
         }
 
         await addCrawlLog({
           url,
-          status: "success",
+          status: insertErrors > 0 && added === 0 ? "error" : "success",
           entriesAdded: added,
+          errorMessage:
+            insertErrors > 0
+              ? `Insert failed for ${insertErrors}/${entries.length} entries: ${firstInsertError}`.slice(0, 1000)
+              : null,
           scheduleCronTaskUid: user.taskUid,
         });
+        if (insertErrors > 0 && added === 0) totalErrors++;
         totalAdded += added;
       } catch (err: any) {
         await addCrawlLog({
