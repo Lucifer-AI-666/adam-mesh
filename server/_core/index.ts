@@ -9,6 +9,7 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { crawlHandler } from "../crawlHandler";
+import { installPreviewAccess } from "./previewAccess";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -31,6 +32,7 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
 
 async function startServer() {
   const app = express();
+  installPreviewAccess(app);
   const server = createServer(app);
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
@@ -67,4 +69,7 @@ async function startServer() {
   });
 }
 
-startServer().catch(console.error);
+startServer().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});
