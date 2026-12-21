@@ -8,6 +8,7 @@ export const ENV = {
   forgeApiUrl: process.env.BUILT_IN_FORGE_API_URL ?? "",
   forgeApiKey: process.env.BUILT_IN_FORGE_API_KEY ?? "",
   geminiApiKey: process.env.GEMINI_API_KEY ?? "",
+  geminiModel: process.env.GEMINI_MODEL?.trim() || "gemini-3.6-flash",
   xaiApiKey: process.env.XAI_API_KEY ?? "",
   groqApiKey: process.env.GROQ_API_KEY ?? "",
 };
