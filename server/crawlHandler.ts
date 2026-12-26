@@ -13,13 +13,17 @@ const CRAWL_URLS = [
   "https://www.comune.acquiterme.al.it/eventi",
 ];
 
-async function fetchPageContent(url: string): Promise<string | null> {
+export type FetchPageResult = { content: string | null; error: string | null };
+
+export async function fetchPageContent(url: string): Promise<FetchPageResult> {
   try {
     const response = await fetch(url, {
       headers: { "User-Agent": "ADAM-CivicBot/1.0 (Acqui Terme Civic Assistant)" },
       signal: AbortSignal.timeout(15000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      return { content: null, error: `HTTP ${response.status} ${response.statusText}`.trim() };
+    }
     const html = await response.text();
     // Strip HTML tags for text content
     const text = html
@@ -28,9 +32,13 @@ async function fetchPageContent(url: string): Promise<string | null> {
       .replace(/<[^>]+>/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    return text.slice(0, 10000); // Limit content size
-  } catch {
-    return null;
+    return { content: text.slice(0, 10000), error: null }; // Limit content size
+  } catch (err: any) {
+    const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+    return {
+      content: null,
+      error: isTimeout ? "Timeout after 15000ms" : (err?.message || String(err) || "Unknown fetch error"),
+    };
   }
 }
 
@@ -100,12 +108,15 @@ export async function crawlHandler(req: Request, res: Response) {
 
     let totalAdded = 0;
     let totalErrors = 0;
+    const details: string[] = [];
 
     for (const url of CRAWL_URLS) {
       try {
-        const content = await fetchPageContent(url);
+        const { content, error: fetchError } = await fetchPageContent(url);
         if (!content) {
-          await addCrawlLog({ url, status: "error", errorMessage: "Failed to fetch" });
+          const errorMessage = `Failed to fetch: ${fetchError || "Unknown fetch error"}`.slice(0, 1000);
+          await addCrawlLog({ url, status: "error", errorMessage, scheduleCronTaskUid: user.taskUid });
+          details.push(`${url}: ${errorMessage}`);
           totalErrors++;
           continue;
         }
@@ -119,6 +130,7 @@ export async function crawlHandler(req: Request, res: Response) {
             errorMessage: `Extraction failed: ${extractionError}`.slice(0, 1000),
             scheduleCronTaskUid: user.taskUid,
           });
+          details.push(`${url}: Extraction failed: ${extractionError}`);
           totalErrors++;
           continue;
         }
@@ -155,25 +167,22 @@ export async function crawlHandler(req: Request, res: Response) {
           scheduleCronTaskUid: user.taskUid,
         });
         if (insertErrors > 0 && added === 0) totalErrors++;
+        details.push(`${url}: ${added} voci aggiunte${insertErrors > 0 ? `, ${insertErrors} errori inserimento: ${firstInsertError}` : ""}`);
         totalAdded += added;
       } catch (err: any) {
-        await addCrawlLog({
-          url,
-          status: "error",
-          errorMessage: err?.message || "Unknown error",
-          scheduleCronTaskUid: user.taskUid,
-        });
+        const errorMessage = err?.message || "Unknown error";
+        await addCrawlLog({ url, status: "error", errorMessage, scheduleCronTaskUid: user.taskUid });
+        details.push(`${url}: ${errorMessage}`);
         totalErrors++;
       }
     }
 
-    // Notify owner of crawl results
-    if (totalAdded > 0 || totalErrors > 0) {
-      await notifyOwner({
-        title: "🔄 ADAM Crawl Completato",
-        content: `Crawling completato: ${totalAdded} voci aggiunte, ${totalErrors} errori su ${CRAWL_URLS.length} URL.`,
-      });
-    }
+    // Heartbeat: notify owner on every run, including 0 entries / 0 errors,
+    // so a silent run is distinguishable from a crawl that never ran.
+    await notifyOwner({
+      title: "🔄 ADAM Crawl Completato",
+      content: `Crawling completato: ${totalAdded} voci aggiunte, ${totalErrors} errori su ${CRAWL_URLS.length} URL.\n${details.join("\n")}`,
+    });
 
     res.json({
       ok: true,
